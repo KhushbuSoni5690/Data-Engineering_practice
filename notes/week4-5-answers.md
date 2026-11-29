@@ -205,3 +205,28 @@ customer write was removed from the script.
 High-cardinality partition columns can create many small files.
 The customer layout was not completed, so no final file count
 was measured for it.
+
+## Session 7: Partition pruning
+
+Both the unpartitioned and category-partitioned layouts returned
+332,974 Books orders.
+
+The category layout used PartitionFilters to select the Books
+folder. The unpartitioned layout used PushedFilters on category.
+
+Filtering Books orders with amount > 500 demonstrated both:
+- PartitionFilters on category.
+- PushedFilters on amount.
+
+For January 2024, all three filters returned 84,738 rows:
+- order_month only: partition pruning.
+- order_date range only: date filter pushdown, no partition pruning.
+- Both conditions: partition pruning and date filter pushdown.
+
+Spark did not infer the relationship between order_date and
+order_month from the saved Parquet dataset. Adding an explicit
+month condition enabled folder pruning.
+
+PushedFilters shows conditions passed to the Parquet reader;
+it does not prove how many row groups were skipped.
+Matching counts confirm row-count agreement, not full row equality.

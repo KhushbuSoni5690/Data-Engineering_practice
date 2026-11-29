@@ -288,6 +288,23 @@ The script also counts distinct customers and calculates average
 rows per customer. The customer-partitioned write was removed
 after demonstrating the overhead of creating many small files.
 
+## Week 5 — Session 7: Partition pruning
+
+Inspect how Spark filters existing Parquet layouts:
+- Compare Books orders across unpartitioned and category layouts.
+- Combine category partition pruning with amount filter pushdown.
+- Compare month-only, date-only and combined January filters.
+- Check that the corresponding row counts match.
+
+Run in Ubuntu WSL with the data-engineering environment activated:
+
+```bash
+python -m week5.session7_partition_pruning
+```
+
+Uses the unpartitioned, by_category and by_month layouts under
+`data/partitioned`, created in Session 6. No data files are written.
+
 ## SQL window examples
 
 `practice/window_queries.sql` contains three examples:
