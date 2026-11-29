@@ -230,3 +230,26 @@ month condition enabled folder pruning.
 PushedFilters shows conditions passed to the Parquet reader;
 it does not prove how many row groups were skipped.
 Matching counts confirm row-count agreement, not full row equality.
+
+## Session 8: Small-file compaction
+
+Compacted the Books subset into a separate output dataset.
+
+- Input: data/partitioned/by_category/category=Books
+- Output: data/compacted/session8_books
+- Parquet files: reduced from 8 to 2.
+- Rows: 332,974 before and after.
+
+Used basePath when reading the category folder so Spark preserved
+the category column.
+
+repartition(2) redistributed the rows into two processing partitions
+before writing. The output stores category inside the Parquet files.
+
+Validated matching row counts and compared rows in both directions
+using exceptAll, with aligned column order. Row contents matched,
+including duplicates.
+
+The original dataset remained unchanged. Fewer files can reduce
+file-opening overhead, but storage savings and query speed were
+not measured.

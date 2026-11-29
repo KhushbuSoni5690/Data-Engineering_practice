@@ -305,6 +305,25 @@ python -m week5.session7_partition_pruning
 Uses the unpartitioned, by_category and by_month layouts under
 `data/partitioned`, created in Session 6. No data files are written.
 
+## Week 5 - Session 8: Small-file compaction
+
+Compact the Books subset from eight Parquet files into two.
+Validate that row counts and row contents, including duplicates,
+remain unchanged.
+
+Run in Ubuntu WSL with the data-engineering environment activated:
+
+```bash
+python -m week5.session8_small_file_compaction
+```
+
+Input: `data/partitioned/by_category/category=Books`
+
+Output: `data/compacted/session8_books`
+
+The original data remains unchanged. Rerunning the script overwrites
+the compacted output.
+
 ## SQL window examples
 
 `practice/window_queries.sql` contains three examples:
