@@ -94,162 +94,265 @@ For amount > 500, the group might contain matches and needs checking.
 This is row-group skipping using statistics, enabled by pushing
 the filter down to the Parquet reader.
 
-## Session 5: In-memory partitions
+## S5: In-memory partitions
 
-The input had 5 partitions. repartition(4) produced 4, and
-repartition(20) produced 20. coalesce(2) reduced those 20 to 2.
+### Verified earlier results (original local[*] run)
 
-With repartition("category"), separate queries showed different
-partition counts. The final counting-query plan confirmed that
-AQE combined the category shuffle partitions into one.
+Read: 5 partitions. repartition(4): 4. repartition(20): 20.
+coalesce(2) from 20: 2. repartition(6, "category"): 6, of which
+three were nonempty: partition 0 held 999,900 rows (Beauty, Books,
+Home), partition 3 held 333,785 (Clothing), and partition 5 held
+666,315 (Electronics, Sport). Other buckets were empty. Hashing keeps
+equal keys together but different keys can collide; even category
+counts do not guarantee balanced partition sizes.
 
-With repartition(6, "category"), six partitions remained, but only
-three contained rows:
-- Partition 0: Beauty, Books and Home — 999,900 rows.
-- Partition 3: Clothing — 333,785 rows.
-- Partition 5: Electronics and Sport — 666,315 rows.
+| Pipeline + write | Observed seconds | UI task counts by stage |
+|---|---:|---|
+| coalesce(1) | 20.636 | 5, then 1 |
+| repartition(1) | 14.110 | 5, then 9, then 1 |
 
-The categories had similar row counts, but different categories
-hashed to the same partition, making the partition sizes uneven.
-Partitioning by a column does not guarantee balanced workloads.
+Use repartition to increase partitions, redistribute uneven work or
+place matching keys together; it adds a shuffle. Use coalesce to
+reduce partitions without adding a new shuffle when the remaining
+work is small enough and the distribution is acceptable. Coalescing
+too far can restrict upstream narrow processing and leave slots idle.
+In this experiment, repartition allowed more preparation work in
+parallel before a single writer. A single ordered timing comparison
+is not proof that repartition always wins. Both timers included lazy
+pipeline execution and writing, not just the partition operation.
 
-### Coalesce versus repartition
+### A1 follow-up: parallelismFirst and nine files
 
-Initial pipeline-plus-write timings:
-- coalesce(1): 20.636 seconds
-- repartition(1): 14.110 seconds
+AQE and adaptive coalescing were true; parallelismFirst was true;
+default parallelism was 8; advisory size was 64 MiB. With
+parallelismFirst=true, AQE prioritises parallelism rather than simply
+using the advisory size as its coalescing target. Actual shuffle
+partition sizes and minimum-size rules influence the result. Eight
+available task slots do not require exactly eight tasks or files.
 
-In the subsequent Spark UI run, coalesce used 5 tasks followed
-by 1 task. Repartition used 5 tasks, then 9 tasks, then 1 task.
+This is a plausible contributor to the earlier nine output files,
+not proof of their exact cause. The nine-task stage in the later
+repartition experiment is not evidence for that original write.
+The original write's final plan and output-task metrics would be
+needed for a definitive attribution. No need to recreate old evidence
+or claim that true means nine files.
 
-Repartition added a shuffle but allowed the intermediate processing
-to run across multiple tasks. Both versions finished with one writer.
+## S6: Writing partitioned data
 
-Coalesce avoids an extra shuffle, but reducing to one partition can
-also reduce parallelism in preceding work. Neither method is always
-faster; execution order and caching can affect these measurements.
+Previous full-input observations: 2,000,000 rows, 10,000 customers,
+200 rows/customer on average. Baseline had 8 files; category had
+6 folders/48 files; month had 24 folders/192 files. These are historical
+counts, not measurements of the revised script. The earlier customer
+write was interrupted and removed; no final count or time was measured.
 
-### AQE: parallelism first
+Folder examples are category=Books and order_month=2024-01-01. The
+month is represented by its first day. Customer folders use customer_id=... .
+partitionBy controls folders, while writing tasks control how many files
+can be contributed to each folder. Repartitioning by customer before
+writing prevents all tasks from writing separate files for every customer;
+it still creates 10,000 folders and can remain expensive.
 
-AQE and shuffle-partition coalescing were enabled.
-parallelismFirst was true, default parallelism was 8,
-and the advisory partition size was 64 MiB.
+Month is a useful choice for our date-oriented order queries; category
+can help category-only queries. Customer ID is poor here because it
+creates many folders with very little data. Small tables or broad scans
+may be better left unpartitioned. Query patterns and bytes per folder
+matter, not just the number of distinct values.
 
-With parallelismFirst enabled, Spark considers default parallelism
-when choosing its coalescing target instead of simply targeting
-64 MiB partitions.
+The revised script writes all four layouts and automatically fills the
+comparison below. Directory MB includes support files, measured by
+common.storage_utils.dir_size_mb (decimal MB). Write time includes the
+write action and any upstream shuffle, excluding later file counting.
+Data is not cached; sequential write times are observations, not a fair
+benchmark ranking. Source path, file sizes and modification times are
+stored in hidden receipts so completed matching writes can be reused.
 
-This helps explain why the earlier stage retained several tasks.
-The exact count also depends on shuffle-partition sizes, so eight
-default parallel tasks does not require exactly eight partitions.
+<!-- S6-unpartitioned-RESULTS-START -->
+| Layout | Folders | Parquet files | Total directory MB | Write seconds |
+| --- | --- | --- | --- | --- |
+| unpartitioned | 0 | 2 | 21.424162 | 5.584 |
+<!-- S6-unpartitioned-RESULTS-END -->
+<!-- S6-by_category-RESULTS-START -->
+| Layout | Folders | Parquet files | Total directory MB | Write seconds |
+| --- | --- | --- | --- | --- |
+| by_category | 6 | 12 | 22.743946 | 4.575 |
+<!-- S6-by_category-RESULTS-END -->
+<!-- S6-by_month-RESULTS-START -->
+| Layout | Folders | Parquet files | Total directory MB | Write seconds |
+| --- | --- | --- | --- | --- |
+| by_month | 24 | 48 | 26.006755 | 4.125 |
+<!-- S6-by_month-RESULTS-END -->
+<!-- S6-by_customer-RESULTS-START -->
+| Layout | Folders | Parquet files | Total directory MB | Write seconds |
+| --- | --- | --- | --- | --- |
+| by_customer | 10000 | 10000 | 62.110234 | 81.165 |
+<!-- S6-by_customer-RESULTS-END -->
 
+## S7: Partition pruning
 
-### Coalesce versus repartition
+The same order_month equality filter is applied to baseline and
+month-partitioned data. Both queries aggregate count and sum(amount),
+so the timing is not merely a count that can avoid reading data columns.
+Each layout has one untimed warm-up followed by five measured actions;
+execution order alternates and the median of the five is reported.
+No cache/persist is used. OS caching is not cleared: these are warm-run
+query timings, excluding Spark startup and initial DataFrame construction.
 
-The full cleaning pipeline plus Parquet write took:
-- coalesce(1): 20.636 seconds.
-- repartition(1): 14.110 seconds.
+The partitioned plan's PartitionFilters selects order_month=2024-01-01;
+the baseline has no folder filter and can push the month condition to
+Parquet. Status alone is not a partition column in this layout, so its
+PartitionFilters is empty. Parquet may still use status statistics; lack
+of folder pruning does not imply every row must be decoded.
 
-In the Spark UI, the coalesce run had 5 tasks in an earlier
-stage, followed by 1 task doing the remaining processing and writing.
+The earlier January queries all returned 84,738 rows; earlier Books
+queries returned 332,974. Those were checks, not benchmark results.
+Filtering order_date alone did not infer the stored order_month relation.
+PartitionFilters and PushedFilters can both appear when we add both
+month and date conditions. Pushdown alone does not prove row groups
+were actually skipped.
 
-The repartition run had stages with 5, 9 and 1 tasks.
-Its extra shuffle allowed more processing to happen in parallel
-before the final single writing task.
+SQL scan numFiles measures selected scan files. filesSize is their
+combined file size, not physical disk I/O or decoded bytes. The scripts
+extract SQL metrics when the installed Spark internals support it;
+otherwise they report unavailable. Spark UI inspection remains required:
+SQL/DataFrame tab, completed baseline and partitioned aggregations,
+final Scan parquet nodes, number/size of files read. Do not confuse
+48/192 files on disk or DataFrame.inputFiles() with a filtered scan.
 
-Avoiding a shuffle does not always mean faster execution.
-These were single measurements, so they do not prove that
-repartition is always faster.
+<!-- S7-RESULTS-START -->
+Month: 2024-01-01; master: local[2]. One warm-up each, 5 measured runs each, alternating order.
 
-### AQE and available parallelism
+| Query | Rows | Median seconds | SQL scan files | SQL selected file bytes |
+| --- | --- | --- | --- | --- |
+| S7-baseline | 84738 | 0.3644 | 2 | 21256526 |
+| S7-partitioned | 84738 | 0.2321 | 2 | 1090141 |
 
-AQE and adaptive partition coalescing were enabled.
-parallelismFirst was true, default parallelism was 8,
-and the advisory partition size was 64 MiB.
+Raw measurements:
+```json
+{
+  "S7-baseline": {
+    "runs_seconds": [
+      0.4611868920000006,
+      0.4637910260000808,
+      0.3644170310000163,
+      0.33450694900000144,
+      0.2723994709999715
+    ],
+    "median_seconds": 0.3644170310000163,
+    "rows": 84738,
+    "amount": "9974693.899999976",
+    "scan_metrics": {
+      "numFiles": 2,
+      "filesSize": 21256526
+    }
+  },
+  "S7-partitioned": {
+    "runs_seconds": [
+      0.3354338789999929,
+      0.2321196159999772,
+      0.23687871599997834,
+      0.19671330899996065,
+      0.20034734600005777
+    ],
+    "median_seconds": 0.2321196159999772,
+    "rows": 84738,
+    "amount": "9974693.899999976",
+    "scan_metrics": {
+      "numFiles": 2,
+      "filesSize": 1090141,
+      "numPartitions": 1
+    }
+  }
+}
+```
+Status-only SQL scan metrics: `{"numFiles": 48, "filesSize": 25803118, "numPartitions": 24}`.
+SQL selected file bytes are file sizes, not physical bytes actually read. Confirm scan nodes in Spark UI.
+UI review completed; observations are recorded below.
+<!-- S7-RESULTS-END -->
+<!-- S7-UI-RESULTS-START -->
+Spark UI confirmed: baseline selected 2 files (20.3 MiB), scan output 2,000,000 rows; January partition filter selected 2 files (1064.6 KiB) from 1 month folder, scan output 84,738 rows; status-only filter selected 48 files (24.6 MiB) across all 24 month folders, scan output 2,000,000 rows. Month filtering pruned folders; status-only filtering did not. File-size metrics are not physical bytes actually read.
+<!-- S7-UI-RESULTS-END -->
 
-My computer has 4 physical cores and 8 logical processors.
-With local[*], Spark could run up to 8 tasks simultaneously.
-Nine tasks can run across those slots as slots become available.
+## S8: Small files and compaction
 
-AQE uses runtime information to adjust shuffle partitions.
-Partition counts can differ between queries because the amount
-of data being processed can differ.
+The earlier Books exercise reduced 8 files to 2 with 332,974 rows
+preserved, including duplicates. It was a preliminary exercise, not the
+full month-compaction experiment required here.
 
-### What the timer measured
+The corrected experiment writes the entire cleaned input after
+repartition(200), partitioned by order_month. With 24 months represented
+in every writing task, this can create 4,800 files. The actual count is
+measured. It then reads that output and writes it using target-files
+(default 8) tasks, preserving month folders. This targets up to eight
+nonempty files per month, not eight files for the whole dataset. Empty
+combinations can produce fewer files. No artificial sample is substituted.
 
-Spark evaluates transformations lazily. Each write triggered
-the cleaning pipeline as well as saving its output.
-The cleaned DataFrame was not cached, so both writes requested
-execution of the pipeline.
+A January count-and-amount-sum query is timed on both layouts with the
+same warm-up, five-run median and alternating-order method as S7.
+Two-way exceptAll validates all rows including duplicates, with columns
+aligned by name before comparison. Original input remains unchanged.
+Fewer files can reduce opening/listing overhead but do not guarantee
+smaller storage or faster queries on every machine.
 
-## Session 6: Disk partitioning
+<!-- S8-RESULTS-START -->
+Full input: /mnt/c/Monash/My Practice projects/Data Engineer Learning/Data-Engineering_practice/data/orders_clean_spark; master: local[2]. Rows preserved including duplicates.
 
-Used 2,000,000 cleaned orders to compare Parquet layouts.
+| Layout | Month folders | Parquet files | Directory MB | Write seconds |
+| --- | --- | --- | --- | --- |
+| Small (200 tasks) | 24 | 4800 | 43.485525 | 61.325 |
+| Compacted (8 tasks) | 24 | 192 | 31.831376 | 13.906 |
 
-| Layout | Partition folders | Parquet files |
-|---|---:|---:|
-| Unpartitioned | None | 8 |
-| By category | 6 | 48 |
-| By month | 24 | 192 |
+Query: month=2024-01-01; count and amount sum. One warm-up each, 5 measured runs, alternating order; no Spark cache.
+| Query | Median seconds | Rows |
+| --- | --- | --- |
+| S8-small | 0.3219 | 84738 |
+| S8-compacted | 0.1364 | 84738 |
 
-partitionBy controls the folder layout on disk.
-It does not guarantee one file per folder. In this run,
-each of the eight writing tasks contributed a file to
-every category and month folder.
+```json
+{
+  "S8-small": {
+    "runs_seconds": [
+      0.32185639399995125,
+      0.32999057600000015,
+      0.33948636900004203,
+      0.277699481000127,
+      0.2866298519998054
+    ],
+    "median_seconds": 0.32185639399995125,
+    "rows": 84738,
+    "amount": "9974693.900000012",
+    "scan_metrics": {
+      "numFiles": 200,
+      "filesSize": 1818403,
+      "numPartitions": 1
+    }
+  },
+  "S8-compacted": {
+    "runs_seconds": [
+      0.14362235099997633,
+      0.13635117500007254,
+      0.16509610499997507,
+      0.12827190200005134,
+      0.11612963500010665
+    ],
+    "median_seconds": 0.13635117500007254,
+    "rows": 84738,
+    "amount": "9974693.89999998",
+    "scan_metrics": {
+      "numFiles": 8,
+      "filesSize": 1304361,
+      "numPartitions": 1
+    }
+  }
+}
+```
+Timings are warm-run observations, not guaranteed speedups.
+<!-- S8-RESULTS-END -->
 
-There were 10,000 distinct customers, averaging 200 rows each.
-Writing by customer was slow and was interrupted.
-The incomplete output was subsequently deleted, and the
-customer write was removed from the script.
+Required tiny tmp_path tests are in tests/test_partitioning.py:
+partitionBy creates exactly the expected month folders; compaction
+reduces files and preserves rows including duplicates. Design answers
+are in notes/partitioning-decisions.md. A passing local test run and the
+full-input measurements above are required before marking S8 complete.
 
-High-cardinality partition columns can create many small files.
-The customer layout was not completed, so no final file count
-was measured for it.
-
-## Session 7: Partition pruning
-
-Both the unpartitioned and category-partitioned layouts returned
-332,974 Books orders.
-
-The category layout used PartitionFilters to select the Books
-folder. The unpartitioned layout used PushedFilters on category.
-
-Filtering Books orders with amount > 500 demonstrated both:
-- PartitionFilters on category.
-- PushedFilters on amount.
-
-For January 2024, all three filters returned 84,738 rows:
-- order_month only: partition pruning.
-- order_date range only: date filter pushdown, no partition pruning.
-- Both conditions: partition pruning and date filter pushdown.
-
-Spark did not infer the relationship between order_date and
-order_month from the saved Parquet dataset. Adding an explicit
-month condition enabled folder pruning.
-
-PushedFilters shows conditions passed to the Parquet reader;
-it does not prove how many row groups were skipped.
-Matching counts confirm row-count agreement, not full row equality.
-
-## Session 8: Small-file compaction
-
-Compacted the Books subset into a separate output dataset.
-
-- Input: data/partitioned/by_category/category=Books
-- Output: data/compacted/session8_books
-- Parquet files: reduced from 8 to 2.
-- Rows: 332,974 before and after.
-
-Used basePath when reading the category folder so Spark preserved
-the category column.
-
-repartition(2) redistributed the rows into two processing partitions
-before writing. The output stores category inside the Parquet files.
-
-Validated matching row counts and compared rows in both directions
-using exceptAll, with aligned column order. Row contents matched,
-including duplicates.
-
-The original dataset remained unchanged. Fewer files can reduce
-file-opening overhead, but storage savings and query speed were
-not measured.
+Reference explanations: https://spark.apache.org/docs/latest/sql-performance-tuning.html
+and https://spark.apache.org/docs/latest/web-ui.html .

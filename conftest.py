@@ -8,7 +8,7 @@ from common.spark_session import get_spark
 
 @pytest.fixture(scope="session")
 def spark() -> Iterator[SparkSession]:
-    session = get_spark("PipelineTests")
+    session = get_spark("PipelineTests", master="local[2]")
     session.conf.set("spark.sql.shuffle.partitions", "2")
 
     try:
