@@ -1,7 +1,10 @@
 import argparse
+import sys
+from pathlib import Path
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pyspark.sql import functions as F
 from common.spark_session import get_spark
-from pathlib import Path
 from time import perf_counter
 
 

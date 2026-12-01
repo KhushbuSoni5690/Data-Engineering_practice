@@ -249,80 +249,75 @@ Uses PyArrow to inspect metadata without starting Spark.
 Replace the file path if the data is regenerated.
 Observations are recorded in notes/week4-5-answers.md.
 
-## Week 5 — Session 5: In-memory partitions
+## Week 5: complete Sessions 5–8
 
-Explore repartition, coalesce, category distribution and AQE.
-Compare the full cleaning pipeline and write using one partition.
+Use PowerShell `(venv)` for Git, Ubuntu `(data-engineering)` for Spark.
+Full repair instructions and the completion checklist are in
+[WEEK5_REPAIR.md](WEEK5_REPAIR.md). Existing data is reused as input.
+The corrected scripts also support `python week5/<filename>.py` directly.
 
-Run in Ubuntu WSL with the data-engineering environment activated:
+| Session | Script | Required arguments/defaults |
+|---|---|---|
+| S5 | week5/session5_in_memory_partitions.py | --input data/orders_big.parquet |
+| S6 | week5/session6_partition_by_write.py | --input data/orders_clean_spark --output-dir data/partitioned |
+| S7 | week5/session7_partition_pruning.py | --partitioned-dir data/partitioned/by_month --baseline-dir data/partitioned/unpartitioned |
+| S8 | week5/session8_small_files_compaction.py | --input data/orders_clean_spark --output-dir data/partitioned --target-files 8 |
 
-```bash
-python -m week5.session5_in_memory_partitions
-```
+### S5: in-memory partitions
 
-Outputs are saved under `data/partitioned/session5`.
-The script pauses so you can inspect the Spark UI.
-Press Enter in the terminal when finished.
+Already measured: partition counts, category hash imbalance, coalesce vs
+repartition full pipeline writes and their UI stages. The script is
+preserved, with direct-script import support added. Its UI pause is
+intentional. Nine files are not guaranteed by parallelismFirst; see S5 notes.
 
-## Week 5 — Session 6: Disk partitioning
+### S6: writing partitioned data
 
-Compare unpartitioned Parquet with layouts partitioned by
-category and order month.
+Writes category, month, customer and unpartitioned layouts, measuring
+folders, Parquet files, total directory MB and write seconds. Customer
+rows are first hash-repartitioned into eight tasks so a customer is
+written by one task. No rows are sampled. Ten thousand customer folders
+are still substantial; use the Ubuntu filesystem destination in the guide.
+`--layouts` selects subsets; `--rebuild` explicitly overwrites selected
+outputs. Otherwise successful matching receipt-backed outputs are reused,
+and unrecognised existing outputs are refused rather than overwritten.
 
-Run in Ubuntu WSL with the data-engineering environment activated:
+### S7: pruning and fair timings
 
-```bash
-python -m week5.session6_disk_partitioning
-```
+Runs identical single-month count/sum queries on baseline and partitioned
+layouts. One warm-up each, five measured runs each, alternating order,
+median reported. Prints formatted plans and actual SQL scan metrics when
+available. Executes a status-only query to demonstrate no month pruning.
+Use `--pause-ui` to inspect and record the required UI comparison before
+Spark stops. FilesSize metrics are selected file sizes, not physical I/O.
 
-Input: `data/orders_clean_spark`
+### S8: small-file compaction and tests
 
-Outputs:
-- `data/partitioned/unpartitioned`
-- `data/partitioned/by_category`
-- `data/partitioned/by_month`
+Writes full input using repartition(200) into s8_small_files/month folders,
+then compacts into s8_compacted with --target-files (default 8) tasks.
+The target is up to eight files per month, not eight total. Counts files,
+measures writes, benchmarks the same monthly query, and validates complete
+row equality including duplicates. Completed writes are reusable.
+The original input is never overwritten.
 
-Running the script overwrites these three output layouts.
+S6–S8 default to local[2] for lower CPU concurrency; use --master to change
+it deliberately. This limits concurrent tasks, not total memory usage.
+Measurements update marked blocks in notes/week4-5-answers.md automatically.
+The default notes path can be changed with --notes. There are no fabricated
+full-data timings in the supplied notes.
 
-The script also counts distinct customers and calculates average
-rows per customer. The customer-partitioned write was removed
-after demonstrating the overhead of creating many small files.
+Old S6 and S8 filenames remain compatibility entry points to the corrected
+implementations; their former CLI options are replaced by the table above.
+The original Books compaction result remains documented as preliminary work.
 
-## Week 5 — Session 7: Partition pruning
-
-Inspect how Spark filters existing Parquet layouts:
-- Compare Books orders across unpartitioned and category layouts.
-- Combine category partition pruning with amount filter pushdown.
-- Compare month-only, date-only and combined January filters.
-- Check that the corresponding row counts match.
-
-Run in Ubuntu WSL with the data-engineering environment activated:
-
-```bash
-python -m week5.session7_partition_pruning
-```
-
-Uses the unpartitioned, by_category and by_month layouts under
-`data/partitioned`, created in Session 6. No data files are written.
-
-## Week 5 - Session 8: Small-file compaction
-
-Compact the Books subset from eight Parquet files into two.
-Validate that row counts and row contents, including duplicates,
-remain unchanged.
-
-Run in Ubuntu WSL with the data-engineering environment activated:
+Run all tests in Ubuntu:
 
 ```bash
-python -m week5.session8_small_file_compaction
+python -m pytest tests/ -q
 ```
 
-Input: `data/partitioned/by_category/category=Books`
-
-Output: `data/compacted/session8_books`
-
-The original data remains unchanged. Rerunning the script overwrites
-the compacted output.
+The required two S8 tests use tmp_path and tiny data. The shared test Spark
+session uses local[2]. Four design answers are supplied in
+notes/partitioning-decisions.md.
 
 ## SQL window examples
 
