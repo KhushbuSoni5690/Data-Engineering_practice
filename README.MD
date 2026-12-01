@@ -305,8 +305,6 @@ Measurements update marked blocks in notes/week4-5-answers.md automatically.
 The default notes path can be changed with --notes. There are no fabricated
 full-data timings in the supplied notes.
 
-Old S6 and S8 filenames remain compatibility entry points to the corrected
-implementations; their former CLI options are replaced by the table above.
 The original Books compaction result remains documented as preliminary work.
 
 Run all tests in Ubuntu:
