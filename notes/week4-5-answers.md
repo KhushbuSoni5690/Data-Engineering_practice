@@ -14,6 +14,10 @@ JSON used the most disk space at 263.47 MB, while CSV took the longest to write 
 Parquet’s size decreased from 19.98 MB with Snappy to 14.49 MB with Gzip and 13.52 MB with Zstd.
 One run cannot prove Zstd is always fastest because execution order, caching and computer workload can affect timings.
 
+### My takeaway
+
+JSON used the most storage, while CSV took the longest to write in my experiment. Parquet seems the most convenient option for storing and analysing this data because it used much less space, and Zstd produced the smallest files. I was surprised that the same data could take up such different amounts of storage.
+
 
 ## Session 2: Comparing reading speeds
 
@@ -38,6 +42,10 @@ the median of the remaining four runs.
 
 These measurements use amount as double across all five formats.
 Timings can vary with execution order, caching and computer workload.
+
+### My takeaway
+
+Parquet stores data by column, so Spark can read just the amount column when calculating its sum. This made the sum faster than CSV in my experiment because CSV still needs to scan the text rows. I was really surprised by the speed difference between CSV, JSON and Parquet.
 
 ## Session 3: Schemas and schema changes
 
@@ -75,6 +83,10 @@ and keeps the expected types consistent.
 The explicit read was faster in this run, but this was a single
 comparison and execution order and caching could affect the timings.
 
+### My takeaway
+
+I learned that mergeSchema=True can combine batches with an added column, showing NULL for rows from batches where that column did not exist. Changing amount from double to string caused a CANNOT_MERGE_SCHEMAS error because those types were incompatible. I was surprised by how much schema and data-type changes can affect a pipeline.S
+
 ## Session 4: Inside a Parquet file
 
 I inspected a Snappy Parquet part file containing 1,048,576 rows
@@ -93,6 +105,10 @@ For amount > 500, the group might contain matches and needs checking.
 
 This is row-group skipping using statistics, enabled by pushing
 the filter down to the Parquet reader.
+
+### My takeaway
+
+I learned that row-group metadata, such as minimum and maximum values, helps Spark skip whole row groups that cannot match a filter. This can reduce how much data Spark needs to read and make the query faster. I was surprised that Spark could use this information to avoid unnecessary work.
 
 ## S5: In-memory partitions
 
@@ -136,6 +152,10 @@ repartition experiment is not evidence for that original write.
 The original write's final plan and output-task metrics would be
 needed for a definitive attribution. No need to recreate old evidence
 or claim that true means nine files.
+
+### My takeaway
+
+I learned that repartition reshuffles data to increase or decrease the number of partitions. Coalesce reduces partitions without adding a shuffle, but it can leave fewer helpers working and uneven workloads. I was surprised that three of the six category partitions were empty because different categories landed in the same partitions.
 
 ## S6: Writing partitioned data
 
@@ -186,6 +206,10 @@ stored in hidden receipts so completed matching writes can be reused.
 | --- | --- | --- | --- | --- |
 | by_customer | 10000 | 10000 | 62.110234 | 81.165 |
 <!-- S6-by_customer-RESULTS-END -->
+
+### My takeaway
+
+I learned that partitioning by month is a good choice for our orders because we often query by month. Customer ID is a poor choice here because it creates thousands of folders with tiny files, adding overhead when reading and writing. I was surprised that the month layout created only 24 folders and took about 4.1 seconds to write, compared with about 81 seconds for the customer layout.
 
 ## S7: Partition pruning
 
@@ -272,6 +296,10 @@ UI review completed; observations are recorded below.
 Spark UI confirmed: baseline selected 2 files (20.3 MiB), scan output 2,000,000 rows; January partition filter selected 2 files (1064.6 KiB) from 1 month folder, scan output 84,738 rows; status-only filter selected 48 files (24.6 MiB) across all 24 month folders, scan output 2,000,000 rows. Month filtering pruned folders; status-only filtering did not. File-size metrics are not physical bytes actually read.
 <!-- S7-UI-RESULTS-END -->
 
+### My takeaway
+
+I learned that filtering for January lets Spark select the January folder and skip the other month folders. Filtering only for status="done" cannot skip month folders because done orders could be in every folder. I was surprised that PartitionFilters and PushedFilters can appear together when we filter by both month and date.
+
 ## S8: Small files and compaction
 
 The earlier Books exercise reduced 8 files to 2 with 332,974 rows
@@ -354,5 +382,68 @@ reduces files and preserves rows including duplicates. Design answers
 are in notes/partitioning-decisions.md. A passing local test run and the
 full-input measurements above are required before marking S8 complete.
 
+### My takeaway
+
+I learned that fewer files can reduce the time spent opening files and make queries faster. In my experiment, the January query became faster after compaction. I was surprised that we reduced 4,800 files to 192 while keeping all the rows unchanged, including duplicates.
+
 Reference explanations: https://spark.apache.org/docs/latest/sql-performance-tuning.html
 and https://spark.apache.org/docs/latest/web-ui.html .
+
+## Check yourself
+
+### 1. Why is Parquet better than CSV for analytics?
+
+Parquet stores data column-wise, so queries can read only the columns they need. It supports compression and usually uses less storage than CSV. This can reduce the amount of data read and make analytical queries faster.
+
+### 2. What is the difference between repartition and partitionBy?
+
+Repartition reshuffles data to increase or decrease the number of partitions used for processing. PartitionBy organises the data into folders when writing it, based on values such as category or month. Each folder can contain multiple files.
+
+### 3. Why is partitioning by customer_id usually a bad idea?
+
+With many customers and only a few orders per customer, partitioning by customer_id creates thousands of folders containing tiny files. Managing these folders and opening the files adds overhead for Spark. Our data created 10,000 customer folders with only about 200 rows per customer on average.
+
+### 4. What is the small-files problem, and how do you fix it?
+
+Having many small files adds time because Spark has to find and open each file before processing the data. We can use compaction to combine them into fewer, larger files, like putting many small envelopes into bigger ones. This can make queries faster while keeping the rows unchanged.
+
+### 5. When does partition pruning help, and when doesn’t it?
+
+Partition pruning helps when a filter identifies which partition folders are needed. Filtering for January using order_month lets Spark select the January folder and skip the other months. Filtering only for status="done" cannot skip month folders because done orders could be in every month.
+
+## Test explanation
+
+```python
+def test_clean_orders_removes_duplicates(spark: SparkSession) -> None:
+    df = spark.createDataFrame(
+        [
+            (1, "done", 100.0),
+            (1, "done", 100.0),
+            (2, "pending", 50.0),
+        ],
+        ["order_id", "status", "amount"]
+    )
+
+    result = clean_orders(df)
+
+    assert result.count() == 2
+    assert result.select("order_id").distinct().count() == 2
+```
+
+I created a small DataFrame with three rows, deliberately repeating order ID 1. I passed it to `clean_orders()` to check whether the function removes the duplicate.
+
+### Line-by-line explanation
+
+- `def test_clean_orders_removes_duplicates(...)` defines the test function. Its name starts with `test_` so pytest recognises it as a test.
+- `spark` supplies the Spark session used to create and process the test data. `SparkSession` is a type hint describing it.
+- `-> None` means the test function is not intended to return a value.
+- `df = spark.createDataFrame(...)` creates a tiny Spark table and names it `df`.
+- The three tuples supply the rows. The first two rows are identical, so the input deliberately contains a duplicate.
+- `["order_id", "status", "amount"]` gives the table its column names.
+- `result = clean_orders(df)` passes the input table to the cleaning function and stores the returned DataFrame as `result`.
+- `assert result.count() == 2` checks that exactly two rows remain after cleaning. If the number is different, the test fails.
+- `result.select("order_id")` selects only the order ID column.
+- `.distinct().count()` counts how many different order IDs remain.
+- The final assertion checks that there are two different order IDs. Keeping two copies of order ID 1 would pass the row-count check but fail this check.
+
+I expect two rows because the input contains two different orders: order 1 and order 2. Cleaning should remove the extra copy of order 1 while keeping one row for each order.
